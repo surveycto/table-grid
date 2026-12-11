@@ -104,7 +104,7 @@
    margin (the label, 12px) and the container's bottom margin collapse
    THROUGH an unpadded body, so they sit outside body.offsetHeight too and
    the iframe still came up ~16px short, cutting off the table's last row
-   and bottom border (EST-358, 28 Sep 2026). display: flow-root makes the
+   and bottom border (fixed in 2.2.1). display: flow-root makes the
    body a block formatting context, which contains its children's margins
    so body.offsetHeight is the full content height. */
 html, body {

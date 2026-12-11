@@ -360,7 +360,7 @@ function parseGroupEntry(entry, rows) {
  * ordering is enforced, not assumed: a group that sums a subtotal declared
  * later is a configuration error.
  *
- * One-off rows (AHA's "Other government", "Self-pay") need no configuration.
+ * One-off rows (e.g. "Other government", "Self-pay") need no configuration.
  * They are ordinary rows listed among grid_total's sources, which is why
  * nothing here can render a duplicate subtotal row for them.
  */
@@ -1867,7 +1867,7 @@ function applySubtotalCell(params, group, colIndex, calcValue) {
 
 /**
  * Flag a subtracting subtotal that has gone below zero, whether calculated
- * or typed over. AHA asked for "allow it and flag it": a negative net is
+ * or typed over. The rule is "allow it and flag it": a negative net is
  * uncommon but can be genuine, so this is a note, never a blocker.
  * Plain-addition groups are never flagged: there a negative total only
  * comes from negative entries the form already chose to allow.
@@ -2117,6 +2117,13 @@ function setupCellEventListeners() {
         var cell = this.closest('td')
         if (cell) {
           cell.classList.add('focused-cell')
+        }
+
+        // A cursor put back after a page redraw keeps its exact caret;
+        // selecting all here would make the next keystroke wipe the cell.
+        if (this._restoringCaret) {
+          this._restoringCaret = false
+          return
         }
 
         // Select all text for easy replacement
@@ -2931,6 +2938,157 @@ function clearAnswer() {
 /**
  * Set focus to the first input field (works for both modes)
  */
+/*
+ * Cursor restore after a web-forms page redraw (2.3.2).
+ *
+ * When a field plug-in's answer changes on a page that also has a question
+ * with the `label` or `list-nolabel` appearance, web forms redraws the page
+ * about a second later and replaces every plug-in iframe on it. Values come
+ * back from CURRENT_ANSWER, but the cursor is lost and the next keystrokes
+ * land on the page. The old frame gets no blur, only `pagehide`, so that is
+ * where the focused cell and caret are written down (sessionStorage is
+ * shared with the page: the frame is a same-origin blob). The new frame for
+ * the same field reads it on load and puts the cursor back, if the record
+ * is only a few seconds old. A record is only written when a cell still has
+ * focus at teardown; clicking Next or anything else outside the table moves
+ * focus first, so ordinary navigation writes nothing.
+ */
+var CARET_KEY_PREFIX = 'table-grid-caret:'
+var CARET_MAX_AGE_MS = 5000
+
+function caretStore() {
+  try {
+    return window.sessionStorage || null
+  } catch (e) {
+    return null
+  }
+}
+
+function caretKey() {
+  // Web forms marks each plug-in iframe with the field's path in the form,
+  // e.g. /form_id/group[1]/field[1], unique per field and repeat instance.
+  var ref = null
+  try {
+    ref = window.frameElement && window.frameElement.getAttribute('data-tree-reference')
+  } catch (e) {
+    ref = null
+  }
+  if (!ref) {
+    var fp = (typeof fieldProperties !== 'undefined' && fieldProperties) || {}
+    ref = 'fp:' + (fp.LABEL || '') + '|' + (fp.APPEARANCE || '')
+  }
+  return CARET_KEY_PREFIX + ref
+}
+
+// Caret positions are stored as "characters before the caret, not counting
+// thousands separators", so they survive the reload reformatting 1234 as 1,234.
+function keptCharCount(text) {
+  return text.replace(/,/g, '').length
+}
+
+function positionForKept(text, kept) {
+  if (kept === null || kept === undefined) return text.length
+  var seen = 0
+  for (var i = 0; i < text.length; i++) {
+    if (seen >= kept) return i
+    if (text.charAt(i) !== ',') seen++
+  }
+  return text.length
+}
+
+function rememberCaretOnTeardown() {
+  var el = document.activeElement
+  if (!el || !el.classList || !el.classList.contains('cell-input')) return
+  var store = caretStore()
+  if (!store) return
+  var value = el.value || ''
+  var start = null
+  var end = null
+  try {
+    start = keptCharCount(value.slice(0, el.selectionStart))
+    end = keptCharCount(value.slice(0, el.selectionEnd))
+  } catch (e) {
+    start = end = null
+  }
+  try {
+    store.setItem(caretKey(), JSON.stringify({
+      row: el.getAttribute('data-row'),
+      col: el.getAttribute('data-col'),
+      start: start,
+      end: end,
+      t: Date.now()
+    }))
+  } catch (e) {
+    debugLog('Could not save caret position:', e)
+  }
+}
+
+function cursorIsElsewhere() {
+  // Leave the cursor alone if the person (or the host) has already put it
+  // somewhere else, in this frame or on the page around it.
+  var mine = document.activeElement
+  if (mine && mine !== document.body && mine !== document.documentElement) return true
+  try {
+    var host = window.parent && window.parent !== window ? window.parent.document.activeElement : null
+    if (host && host !== window.parent.document.body && host !== window.frameElement) return true
+  } catch (e) {
+    // Cross-origin host: can't tell, so don't block the restore.
+  }
+  return false
+}
+
+function restoreCaretAfterRedraw() {
+  if (!isWebCollect || !fieldProperties || fieldProperties.READONLY) return
+  var store = caretStore()
+  if (!store) return
+  var key = caretKey()
+  var raw = null
+  try {
+    raw = store.getItem(key)
+    store.removeItem(key)
+  } catch (e) {
+    return
+  }
+  if (!raw) return
+  var rec = null
+  try {
+    rec = JSON.parse(raw)
+  } catch (e) {
+    return
+  }
+  var age = rec && typeof rec.t === 'number' ? Date.now() - rec.t : -1
+  if (age < 0 || age > CARET_MAX_AGE_MS) return
+
+  var input = document.querySelector('input.cell-input[data-row="' + rec.row + '"][data-col="' + rec.col + '"]')
+  if (!input || input.disabled || input.readOnly || input.hasAttribute('data-na')) return
+
+  var tries = 0
+  var go = function () {
+    // Loaded values carry data-loading for two animation frames and the
+    // input handler skips them until it clears, so wait for that (polling
+    // with a timer: animation frames can be held back) for up to ~0.5 s.
+    if (input.getAttribute('data-loading') === 'true' && tries++ < 30) {
+      setTimeout(go, 16)
+      return
+    }
+    if (cursorIsElsewhere()) return
+    input._restoringCaret = true
+    input.focus({ preventScroll: true })
+    var value = input.value || ''
+    try {
+      input.setSelectionRange(positionForKept(value, rec.start), positionForKept(value, rec.end))
+    } catch (e) {
+      debugLog('Could not restore caret position:', e)
+    }
+    debugLog('Cursor restored to row ' + rec.row + ', col ' + rec.col + ' after a page redraw')
+  }
+  setTimeout(go, 0)
+}
+
+if (isWebCollect) {
+  window.addEventListener('pagehide', rememberCaretOnTeardown)
+}
+
 function setFocus() {
   if (fieldProperties.READONLY) {
     debugLog('Field is readonly, not setting focus')
@@ -3843,12 +4001,16 @@ function setupCommonFeatures() {
   // forms reloads every plug-in on the page when something on it depends
   // on a value just typed, so with two grids on one page each reload
   // yanked the caret out of the cell being typed in and selected the
-  // first cell of whichever grid finished loading last (EST-358, Oct 2026).
+  // first cell of whichever grid finished loading last (fixed in 2.3.1).
   // Android/iOS Collect show one field per screen and don't reload it
   // mid-typing, so the self-focus (and soft keyboard) stays there.
   if (fieldProperties && !fieldProperties.READONLY && !isWebCollect) {
     setTimeout(setFocus, 100)
   }
+
+  // In web forms, the one exception: this field was torn down by a page
+  // redraw while a cell had the cursor. Put it back in that cell.
+  restoreCaretAfterRedraw()
 }
 
 document.addEventListener('DOMContentLoaded', function () {

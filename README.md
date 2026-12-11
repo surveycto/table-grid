@@ -112,7 +112,8 @@ For more information about developing your own field plug-ins, please read the [
 | media:audio | Yes |
 | media:video | Yes |
 | `numbers` appearance | Yes |
-| Focus on load | Android/iOS Collect: the cursor goes to the first open cell. Web forms: the form decides, as for SurveyCTO's own fields. The grid does not take the cursor when it loads there, so a page redraw (web forms reloads every plug-in on a page when something on it depends on a value just typed) with two or more grids no longer pulls the cursor out of the cell being typed in. |
+| Focus on load | Android/iOS Collect: the cursor goes to the first open cell. Web forms: the form decides, as for SurveyCTO's own fields. The grid does not take the cursor when it loads there, so a page redraw with two or more grids no longer pulls the cursor out of the cell being typed in. |
+| Cursor after a page redraw | Web forms redraws a page, and reloads every field plug-in on it, when a plug-in's answer changes on a page that also has a question with the `label` or `list-nolabel` appearance. If a cell had the cursor when that happened, the reloaded grid puts it back in the same cell at the same position (2.3.2). Keys typed in the moment the grid is reloading can still be lost; keeping `label` / `list-nolabel` questions off pages with a grid avoids the redraw altogether. |
 
 ### Parameters
 
@@ -199,7 +200,7 @@ Customize validation messages for better user experience:
 
 ### Not-applicable cells
 
-Some tables are presented as one grid even though not every row applies to every column — AHA's payer grid has Medicaid supplemental payment rows that are reported Net only. List those cells in `na_cells` and they render as hatched, empty and closed: they cannot be typed into, arrow keys and Tab step over them, and no historical value is shown for them.
+Some tables are presented as one grid even though not every row applies to every column. For example, a payer grid may have Medicaid supplemental payment rows that are reported Net only. List those cells in `na_cells` and they render as hatched, empty and closed: they cannot be typed into, arrow keys and Tab step over them, and no historical value is shown for them.
 
 ```
 custom-table-grid(
