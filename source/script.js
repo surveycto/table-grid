@@ -143,6 +143,8 @@ function getTableParameters() {
 
     total: rawParams.total,
     totalLabel: safeGetPluginParameter('total_label', 'Total'),
+    // Subtotal and total rows show the calculated sum and can't be edited.
+    lockTotals: safeGetPluginParameter('lock_totals', 'false') === 'true',
     subtotalReferenceLabel: safeGetPluginParameter('subtotal_reference_label', 'Calculated'),
     negativeTotalMessage: safeGetPluginParameter('negative_total_message', 'Below zero. Please check this figure.'),
     formatNumbers: rawParams.format_numbers === 'true',
@@ -563,6 +565,11 @@ function isGridTotalRow(params, rowIndex) {
   return !!(g && g.isTotal)
 }
 
+/** True when this row's cells are calculated and can't be edited (lock_totals). */
+function isLockedRow(params, rowIndex) {
+  return !!params.lockTotals && isSubtotalRow(params, rowIndex)
+}
+
 /**
  * Per-cell validation options. A subtotal is larger than the items it sums
  * by construction, so a max_value sized for a line item would reject it.
@@ -570,12 +577,14 @@ function isGridTotalRow(params, rowIndex) {
  * their sum, and an overridden subtotal should respect it too. The exception
  * is a group that subtracts: there a result below the floor is legitimate,
  * if unusual, so it is flagged by updateNegativeFlag rather than rejected.
+ * A locked total is exempt too: the respondent can't change it, so only the
+ * items behind it are checked.
  */
 function validationOptionsFor(params, input) {
   if (!input || !params.subtotalConfig || !params.subtotalConfig.configured) return null
   var row = parseInt(input.getAttribute('data-row'), 10)
   if (!isSubtotalRow(params, row)) return null
-  return { skipMax: true, skipMin: !!params.subtotalConfig.targets[row].subtracts }
+  return { skipMax: true, skipMin: isLockedRow(params, row) || !!params.subtotalConfig.targets[row].subtracts }
 }
 
 function normalizePinnedHeaders(value) {
@@ -1659,8 +1668,19 @@ function createCellContent(params, rowIndex, colIndex) {
     input.setAttribute('data-subtotal', isGridTotalRow(params, rowIndex) ? 'total' : 'sub')
   }
 
+  // Locked totals keep a normal input, so sums, loading and serialization
+  // read them as before; it just can't be typed in or tabbed to.
+  var locked = isLockedRow(params, rowIndex)
+  if (locked) {
+    input.readOnly = true
+    input.tabIndex = -1
+    input.className += ' locked-total'
+    input.setAttribute('data-locked', 'true')
+    input.setAttribute('aria-label', 'Calculated value for ' + plainLabel(rowLabel) + ' ' + plainLabel(colLabel))
+  }
+
   // Plugin required field handling
-  if (params.required >= 1) {
+  if (params.required >= 1 && !locked) {
     input.required = true
     input.setAttribute('aria-required', 'true')
     input.setAttribute('data-required', 'true')
@@ -1801,6 +1821,9 @@ function restoreCalculated(input) {
 function applySubtotalCell(params, group, colIndex, calcValue) {
   var input = document.querySelector('input[data-row="' + group.target + '"][data-col="' + colIndex + '"]')
   if (!input || input.getAttribute('data-na') === 'true') return
+  // A respondent can't tidy up a locked total, so drop the floating-point
+  // tail (0.1 + 0.2) here.
+  if (params.lockTotals && calcValue !== null) calcValue = Number(calcValue.toPrecision(15))
   var caption = document.querySelector('.subtotal-calc[data-calc-row="' + group.target + '"][data-calc-col="' + colIndex + '"]')
 
   if (input.getAttribute('data-manual') !== 'true') {
@@ -1911,10 +1934,12 @@ function updateSubtotals(params) {
  * subtotal that disagrees with the sum of its saved components was overridden.
  * Without this, returning to a completed field would silently overwrite the
  * respondent's own figures with the calculated ones.
+ *
+ * With lock_totals there are no overrides: the calculated sum always wins.
  */
 function reconcileSubtotalOverrides(params) {
   var cfg = params.subtotalConfig
-  if (!cfg || !cfg.configured) return
+  if (!cfg || !cfg.configured || params.lockTotals) return
 
   for (var g = 0; g < cfg.groups.length; g++) {
     var group = cfg.groups[g]
@@ -1930,6 +1955,38 @@ function reconcileSubtotalOverrides(params) {
       }
     }
   }
+}
+
+/**
+ * After loading a saved answer into a grid with locked totals, save the
+ * calculated totals if any stored one was missing or different. Otherwise the
+ * screen would show one figure and the data hold another until someone typed.
+ *
+ * Only the totals change. This deliberately skips the required=1 and
+ * validation_strict checks in updateAnswer: they clear the answer when an
+ * item is blank or invalid, and opening a part-filled grid must not erase it.
+ * Those checks still run on the first edit.
+ */
+function saveCorrectedTotals(params) {
+  if (!params.lockTotals || !params.subtotalConfig.configured) return
+  if (fieldProperties.READONLY || !fieldProperties.CURRENT_ANSWER) return
+
+  var corrected = false
+  var inputs = document.querySelectorAll('.cell-input[data-locked]')
+  for (var i = 0; i < inputs.length; i++) {
+    var stored = unformatNumber(inputs[i].getAttribute('data-loaded-value'))
+    var shown = unformatNumber(inputs[i].value)
+    if (stored !== shown && (stored === '' || shown === '' || Number(stored) !== Number(shown))) {
+      corrected = true
+      break
+    }
+  }
+  if (!corrected) return
+
+  var matrix = readAnswerMatrix(params)
+  var isBlank = matrix.cells.every(function (cell) { return String(cell).trim() === '' })
+  debugLog('Saving corrected totals')
+  setAnswer(isBlank ? '' : matrix.answer)
 }
 
 function getHistoricalValue(historicalData, rowIndex, colIndex) {
@@ -2272,7 +2329,7 @@ function setupCellEventListeners() {
     // Override tracking for subtotal/total cells. Assigning .value in JS does
     // not fire `input`, so anything reaching this handler is the respondent
     // typing — which is exactly when the cell stops auto-filling.
-    if (input.getAttribute('data-subtotal')) {
+    if (input.getAttribute('data-subtotal') && !input.hasAttribute('data-locked')) {
       input.addEventListener('input', function () {
         if (this.getAttribute('data-loading') === 'true') return
         if (this.getAttribute('data-manual') !== 'true') {
@@ -2299,12 +2356,13 @@ function handleKeyboardNavigation(event, currentInput) {
   if (!step) return // Tab and everything else keep their default behaviour
 
   // Walk in the arrow's direction, stepping over N/A cells (disabled inputs
-  // can't take focus, so stopping on one would strand the cursor).
+  // can't take focus, so stopping on one would strand the cursor) and locked
+  // totals, which there is nothing to type in.
   var r = row + step[0]
   var c = col + step[1]
   while (r >= 0 && r < params.rows && c >= 0 && c < params.cols) {
     var candidate = document.querySelector('input[data-row="' + r + '"][data-col="' + c + '"]')
-    if (candidate && !candidate.disabled) {
+    if (candidate && !candidate.disabled && !candidate.hasAttribute('data-locked')) {
       nextInput = candidate
       break
     }
@@ -2320,8 +2378,12 @@ function handleKeyboardNavigation(event, currentInput) {
   }
 }
 
-function updateAnswer() {
-  var params = getTableParameters()
+/**
+ * Read the grid into its saved form.
+ * @returns {{rows: string[], cells: string[], answer: string}} one entry per
+ *   row, one per cell (N/A cells left out), and the full serialized answer
+ */
+function readAnswerMatrix(params) {
   var answerMatrix = []
   var allCells = [] // flat list, used for required-field validation
 
@@ -2366,7 +2428,15 @@ function updateAnswer() {
     answerMatrix.push(rowData.join(','))
   }
 
-  var answer = answerMatrix.join('|')
+  return { rows: answerMatrix, cells: allCells, answer: answerMatrix.join('|') }
+}
+
+function updateAnswer() {
+  var params = getTableParameters()
+  var matrix = readAnswerMatrix(params)
+  var answerMatrix = matrix.rows
+  var allCells = matrix.cells
+  var answer = matrix.answer
 
   // Earlier versions persisted the raw cell matrix to setMetaData on every
   // keystroke as a "recovery" mechanism. That was unsafe: plug-in metadata
@@ -2585,6 +2655,7 @@ function loadExistingData(params) {
       reconcileSubtotalOverrides(params)
       updateSubtotals(params)
       updateTotals(params)
+      saveCorrectedTotals(params)
     }, 100)
 
     // Restore validation state after loading data
@@ -3098,7 +3169,7 @@ function setFocus() {
   var firstInput = null
 
   // Try enhanced mode first
-  firstInput = document.querySelector('.cell-input:not([data-na])')
+  firstInput = document.querySelector('.cell-input:not([data-na]):not([data-locked])')
 
   // Fallback to legacy mode
   if (!firstInput) {

@@ -930,6 +930,18 @@ td.subtotal-variance .cell-input {
     background-color: #fffbf0;
 }
 
+/* lock_totals: a calculated figure, not a box to type in. */
+#table-container td input.cell-input.locked-total,
+#table-container td input.cell-input.locked-total:hover,
+#table-container td input.cell-input.locked-total:focus {
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
+    outline: none;
+    font-weight: 600;
+    cursor: default;
+}
+
 /* ====================
    CONFIGURATION ERROR
    ==================== */

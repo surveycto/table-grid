@@ -163,6 +163,7 @@ The following parameters enable advanced features:
 | `na_cells` | Cells that do not apply and cannot be filled in, as `<rows>:<columns>` entries separated by `\|`, e.g. `"6-9:1"` (rows 6 to 9, column 1) or `"6:1,2\|12:2"`. A bare row number (`"7"`) closes every column of that row. Numbers start at **1**. See [Not-applicable cells](#not-applicable-cells). |
 | `na_label` | Text shown in a not-applicable cell. Default is `"N/A"`. |
 | `label_weight` | Set to `normal` to drop the default semibold on row and column labels, so words you bold with `<b>` stand out. Subtotal and total rows keep their emphasis. |
+| `lock_totals` | Set to `'true'` (with the quotes) to make every `subtotals` and `grid_total` row read-only, so it always shows the calculated sum. Default is `false` (editable). See [Locked totals](#locked-totals). |
 | `subtotal_reference_label` | Prefix on the calculated-sum caption shown under an overridden subtotal. Default is `"Calculated"`. |
 | `negative_total_message` | Note shown under a subtotal or total that [subtracts](#rows-that-subtract) when it falls below zero. Default is `"Below zero. Please check this figure."`. |
 | `format_numbers` | Set to `true` to format numbers with comma separators (real-time formatting). Default is `false`. |
@@ -225,7 +226,7 @@ Build formatted labels in a `calculate` field and pass the field in (`row_labels
 
 ### Subtotals and editable totals
 
-Rows can be grouped into sections that roll up into a subtotal row, and the subtotals can roll up into a grid total. Both the subtotal rows and the total row are **editable**: they start as the calculated sum and keep tracking it, but a respondent who knows the real figure — because their institution cannot break out every line item — can type over it, and their number then wins permanently.
+Rows can be grouped into sections that roll up into a subtotal row, and the subtotals can roll up into a grid total. Both the subtotal rows and the total row are **editable**: they start as the calculated sum and keep tracking it, but a respondent who knows the real figure — because their institution cannot break out every line item — can type over it, and their number then wins permanently. To show the calculated figures only, see [Locked totals](#locked-totals).
 
 #### Configuring groups
 
@@ -282,11 +283,22 @@ custom-table-grid(
 - A mismatch is **always a warning, never a blocker**. Respondents can proceed.
 - If a section has no values at all, its subtotal stays **empty**, not `0` — so an untouched grid is still correctly treated as unanswered.
 
+#### Locked totals
+
+Add `lock_totals='true'` when the line items are the source of truth and the totals are there for reference only. Every subtotal and total row in the grid then shows the calculated sum and cannot be edited. The Tab and arrow keys skip those rows, and there is no "Calculated" note or **use** button.
+
+- **The calculated sum always wins.** If a saved or pre-filled total is missing or does not match its line items, opening the grid shows the calculated sum and saves it over the stored figure. Line items are never changed. In a read-only field the calculated sum is shown but nothing is saved.
+- A total whose line items are all empty is **blank**, even if a figure was saved for it before.
+- Totals are saved in the same rows as without the setting, so `item-at()` calculations keep working.
+- `min_value` is checked on the line items, not on the locked totals.
+- It applies to the whole grid. Locking some totals and leaving others editable is not supported.
+- Adding it to a form that is already collecting replaces any totals respondents typed over, the next time each grid is opened.
+
 #### Restrictions
 
 - Subtotals are **row-based only**. Because they sum down rows, they cannot be combined with `total='row'` (which adds a totals column on the right). That combination is a configuration error and the plug-in refuses to render, showing the reason.
 - Any malformed `subtotals` / `grid_total` value — an out-of-range row, a duplicated subtotal row, a group that sums itself, or a subtotal used before it is defined — also fails loudly at load rather than rendering a grid that silently sums nothing.
-- `max_value` does **not** apply to subtotal or total rows: a sum exceeds the ceiling meant for the items it sums by construction. `min_value` and `allow_decimals` still apply, except that `min_value` is lifted for [totals that subtract](#rows-that-subtract).
+- `max_value` does **not** apply to subtotal or total rows: a sum exceeds the ceiling meant for the items it sums by construction. `min_value` and `allow_decimals` still apply, except that `min_value` is lifted for [totals that subtract](#rows-that-subtract) and for [locked totals](#locked-totals).
 
 #### What gets stored
 
