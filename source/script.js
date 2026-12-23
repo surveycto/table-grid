@@ -2183,9 +2183,14 @@ function setupCellEventListeners() {
           return
         }
 
-        // Select all text for easy replacement
+        // Select all text for easy replacement. Only if the cursor is still
+        // here: Chrome's select() also focuses the input, so a late one would
+        // pull the cursor back from the next cell, and two cells would then
+        // trade it endlessly.
         var self = this
-        setTimeout(function () { self.select() }, 0)
+        setTimeout(function () {
+          if (document.activeElement === self) self.select()
+        }, 0)
       })
 
       // Handle blur - apply formatting and final validation
